@@ -1,0 +1,600 @@
+# Linux服务器专用配置 - 使用bind mount持久化数据
+services:
+  # ================================
+  # 共享基础服务
+  # ================================
+  # 共享MySQL数据库
+  mysql:
+    image: mysql:5.7
+    container_name: mysql-prod
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: mysql_pass_w0rd
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    networks:
+      - business-network
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pmysql_pass_w0rd"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.6'
+        reservations:
+          memory: 256M
+          cpus: '0.2'
+
+  # 共享Redis缓存
+  redis:
+    image: redis:6-alpine
+    container_name: redis-prod
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - business-network
+    command: redis-server --requirepass Redis_Prod_Pass_2025
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "Redis_Prod_Pass_2025", "ping"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.3'
+        reservations:
+          memory: 128M
+          cpus: '0.1'
+
+  # ================================
+  # 业务系统服务
+  # ================================
+
+  # OA系统服务
+  oasys-app:
+    image: bikeread2008/oasys:1.0.5
+    container_name: oasys-prod
+    restart: always
+    ports:
+      - "8088:8088"
+    environment:
+      - SPRING_PROFILES_ACTIVE=prod
+      - DB_URL=jdbc:mysql://mysql:3306/oasys?autoReconnect=true&useSSL=false&characterEncoding=utf-8&useUnicode=true&serverTimezone=Asia/Shanghai
+      - DB_USERNAME=oa_user
+      - DB_PASSWORD=OA_Prod_Pass_2025
+      - MAIL_HOST=smtp.qq.com
+      - MAIL_PORT=587
+      - MAIL_USERNAME=
+      - MAIL_PASSWORD=
+      - TZ=Asia/Shanghai
+      - JAVA_OPTS=-Xms256m -Xmx1200m -XX:+UseG1GC -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/opt/oasys/logs/
+    volumes:
+      # 文件持久化存储
+      - oasys-files:/opt/oasys/files
+      - oasys-logs:/opt/oasys/logs
+    networks:
+      - business-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8088/logins"]  
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 90s
+    depends_on:
+      mysql:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 1.5G
+          cpus: '1.0'
+        reservations:
+          memory: 512M
+          cpus: '0.3'
+
+  # ERP后端服务
+  erp-backend:
+    image: bikeread2008/erp-backend:1.0.2
+    container_name: erp-backend-prod
+    restart: always
+    ports:
+      - "9999:9999"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/jsh_erp?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai
+      SPRING_DATASOURCE_USERNAME: erp_user
+      SPRING_DATASOURCE_PASSWORD: ERP_Prod_Pass_2025
+      SPRING_REDIS_HOST: redis
+      SPRING_REDIS_PORT: 6379
+      SPRING_REDIS_PASSWORD: Redis_Prod_Pass_2025
+      TZ: Asia/Shanghai
+      JAVA_OPTS: -Xms256m -Xmx1024m -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai -Djava.security.egd=file:/dev/./urandom -Dspring.profiles.active=docker -Dserver.port=9999 -Dlogging.file.path=/app/logs
+    volumes:
+      - erp-backend-logs:/app/logs
+      - erp-backend-upload:/opt/jshERP/upload
+    networks:
+      - business-network
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9999/jshERP-boot/doc.html"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          memory: 1.5G
+          cpus: '0.8'
+        reservations:
+          memory: 512M
+          cpus: '0.3'
+
+  # ERP前端服务
+  erp-frontend:
+    image: bikeread2008/erp-frontend:1.0.2
+    container_name: erp-frontend-prod
+    restart: always
+    ports:
+      - "8080:80"
+    networks:
+      - business-network
+    depends_on:
+      - erp-backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.3'
+        reservations:
+          memory: 128M
+          cpus: '0.1'
+
+  # ================================
+  # CRM系统服务
+  # ================================
+  # CRM后端服务
+  crm-backend:
+    image: bikeread2008/crm-backend:1.0.0
+    container_name: crm-backend-prod
+    restart: always
+    ports:
+      - "48081:48081"
+    environment:
+      - SPRING_PROFILES_ACTIVE=dev
+      - TZ=Asia/Shanghai
+      - JAVA_OPTS=-Xms512m -Xmx1024m -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai
+      # 数据库配置环境变量
+      - SPRING_DATASOURCE_DYNAMIC_DATASOURCE_MASTER_URL=jdbc:mysql://mysql:3306/yshop_crm?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true
+      - SPRING_DATASOURCE_DYNAMIC_DATASOURCE_MASTER_USERNAME=crm_user
+      - SPRING_DATASOURCE_DYNAMIC_DATASOURCE_MASTER_PASSWORD=CRM_Prod_Pass_2025
+      - SPRING_DATASOURCE_DYNAMIC_DATASOURCE_SLAVE_URL=jdbc:mysql://mysql:3306/yshop_crm?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true
+      - SPRING_DATASOURCE_DYNAMIC_DATASOURCE_SLAVE_USERNAME=crm_user  
+      - SPRING_DATASOURCE_DYNAMIC_DATASOURCE_SLAVE_PASSWORD=CRM_Prod_Pass_2025
+      # Redis配置环境变量
+      - SPRING_DATA_REDIS_HOST=redis
+      - SPRING_DATA_REDIS_PORT=6379
+      - SPRING_DATA_REDIS_DATABASE=3
+      - SPRING_DATA_REDIS_PASSWORD=Redis_Prod_Pass_2025
+    volumes:
+      - crm-backend-logs:/app/logs
+      - crm-backend-files:/app/files
+    networks:
+      - business-network
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:48081/actuator/health"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          memory: 1.5G
+          cpus: '1.0'
+        reservations:
+          memory: 512M
+          cpus: '0.3'
+
+  # CRM前端服务
+  crm-frontend:
+    image: bikeread2008/crm-frontend:1.0.1
+    container_name: crm-frontend-prod
+    restart: always
+    ports:
+      - "8081:80"
+    networks:
+      - business-network
+    depends_on:
+      - crm-backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: '0.2'
+        reservations:
+          memory: 64M
+          cpus: '0.1'
+
+  # ================================
+  # MES系统服务
+  # ================================
+  
+  # MES后端服务
+  mes-backend:
+    image: bikeread2008/mes-backend:1.0.1
+    container_name: mes-backend-prod
+    restart: always
+    ports:
+      - "8082:8082"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    environment:
+      - SPRING_PROFILES_ACTIVE=druid
+      - TZ=Asia/Shanghai
+      - JAVA_OPTS=-Xms512m -Xmx1024m -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai
+      # 数据库配置 - 复用现有MySQL，使用新库
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - DB_NAME=ktg_mes
+      - DB_USERNAME=mes_user
+      - DB_PASSWORD=MES_Prod_Pass_2025
+      # Redis配置 - 复用现有Redis，使用database 4
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=Redis_Prod_Pass_2025
+      - REDIS_DATABASE=4
+      # RabbitMQ配置
+      - RABBITMQ_ENABLED=true
+      - RABBITMQ_HOST=mes-rabbitmq
+      - RABBITMQ_PORT=5672
+      - RABBITMQ_USERNAME=mes
+      - RABBITMQ_PASSWORD=MES_MQ_Pass_2025
+      - RABBITMQ_VHOST=/
+      # MinIO配置
+      - MINIO_URL=http://mes-minio:9000
+      - MINIO_ACCESS_KEY=minioadmin
+      - MINIO_SECRET_KEY=minioadmin
+      - MINIO_BUCKET_NAME=lxmes
+    volumes:
+      - mes-backend-logs:/app/logs
+      - mes-backend-upload:/app/upload
+    networks:
+      - business-network
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mes-rabbitmq:
+        condition: service_healthy
+      mes-minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8082/actuator/health"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '1.2'
+        reservations:
+          memory: 768M
+          cpus: '0.4'
+
+  # MES前端服务
+  mes-frontend:
+    image: bikeread2008/mes-frontend:1.0.0
+    container_name: mes-frontend-prod
+    restart: always
+    # 不直接暴露端口，通过nginx代理
+    networks:
+      - business-network
+    depends_on:
+      - mes-backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.3'
+        reservations:
+          memory: 128M
+          cpus: '0.1'
+
+  # MES专用RabbitMQ
+  mes-rabbitmq:
+    image: rabbitmq:3-management
+    container_name: mes-rabbitmq-prod
+    restart: always
+    ports:
+      - "5672:5672"    # AMQP端口
+      - "15672:15672"  # 管理界面端口
+    environment:
+      RABBITMQ_DEFAULT_USER: mes
+      RABBITMQ_DEFAULT_PASS: MES_MQ_Pass_2025
+      TZ: Asia/Shanghai
+    volumes:
+      - mes-rabbitmq-data:/var/lib/rabbitmq
+    networks:
+      - business-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+        reservations:
+          memory: 256M
+          cpus: '0.2'
+
+  # MES专用MinIO文件存储
+  mes-minio:
+    image: minio/minio:latest
+    container_name: mes-minio-prod
+    restart: always
+    ports:
+      - "9000:9000"    # API端口
+      - "9001:9001"    # 控制台端口
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+      TZ: Asia/Shanghai
+    volumes:
+      - mes-minio-data:/data
+    networks:
+      - business-network
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+        reservations:
+          memory: 256M
+          cpus: '0.2'
+
+  # ================================
+  # HTTPS证书服务
+  # ================================
+  # Nginx反向代理（支持HTTPS）
+  nginx:
+    image: nginx:alpine
+    container_name: nginx-prod
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/nginx/conf.d:/etc/nginx/conf.d:ro
+      - certbot-etc:/etc/letsencrypt
+      - certbot-var:/var/lib/letsencrypt
+      - web-root:/var/www/certbot
+    networks:
+      - business-network
+    depends_on:
+      - oasys-app
+      - erp-frontend
+      - crm-frontend
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: '0.2'
+        reservations:
+          memory: 64M
+          cpus: '0.1'
+
+  # Certbot证书管理
+  certbot:
+    image: certbot/certbot
+    container_name: certbot-prod
+    restart: "no"
+    volumes:
+      - certbot-etc:/etc/letsencrypt
+      - certbot-var:/var/lib/letsencrypt
+      - web-root:/var/www/certbot
+    command: certonly --webroot --webroot-path=/var/www/certbot --email bikeread2008@gmail.com --agree-tos --no-eff-email -d oa.llszone.com -d erp.llszone.com -d crm.llszone.com -d mes.llszone.com
+    depends_on:
+      - nginx
+
+  # 证书续期定时任务
+  certbot-renew:
+    image: alpine/curl
+    container_name: certbot-renew
+    restart: always
+    volumes:
+      - certbot-etc:/etc/letsencrypt
+      - certbot-var:/var/lib/letsencrypt
+      - web-root:/var/www/certbot
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: sh -c "
+      apk add --no-cache docker-cli && 
+      while :; do 
+        sleep 12h; 
+        echo 'Checking certificate renewal...'; 
+        docker run --rm 
+          -v certbot-etc:/etc/letsencrypt 
+          -v certbot-var:/var/lib/letsencrypt 
+          -v web-root:/var/www/certbot 
+          certbot/certbot renew --webroot --webroot-path=/var/www/certbot --quiet &&
+        echo 'Reloading nginx...' &&
+        docker exec nginx-prod nginx -s reload &&
+        echo 'Certificate renewal check completed.';
+      done"
+    networks:
+      - business-network
+    depends_on:
+      - nginx
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+          cpus: '0.1'
+        reservations:
+          memory: 32M
+          cpus: '0.05'
+
+volumes:
+  # 共享基础服务数据卷 - bind mount到宿主机目录
+  mysql-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/mysql
+  redis-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/redis
+  
+  # OA系统数据卷
+  oasys-files:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/files
+  oasys-logs:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/logs
+  
+  # ERP系统数据卷
+  erp-backend-logs:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/erp/logs
+  erp-backend-upload:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/erp
+  
+  # CRM系统数据卷
+  crm-backend-logs:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/crm/logs
+  crm-backend-files:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/crm
+  
+  # MES系统数据卷
+  mes-backend-logs:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/mes/logs
+  mes-backend-upload:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/mes/upload
+  mes-rabbitmq-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/mes/rabbitmq
+  mes-minio-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/mes/minio
+  
+  # HTTPS证书数据卷
+  certbot-etc:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/certbot/etc
+  certbot-var:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/certbot/var
+  web-root:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/certbot/webroot 
+
+networks:
+  business-network:
+    driver: bridge
+    name: business-network
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16 

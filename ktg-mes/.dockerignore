@@ -1,0 +1,35 @@
+# Maven (保留target/用于Docker构建)
+# target/  # 注释掉，因为Docker需要使用预构建的jar文件
+.m2/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Git
+.git/
+.gitignore
+
+# Logs
+logs/
+*.log
+
+# Runtime
+*.pid
+*.seed
+*.lock
+
+# Documentation
+*.md
+doc/
+docs/
+
+# Test
+src/test/

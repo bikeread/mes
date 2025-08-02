@@ -1,0 +1,190 @@
+# MES系统本地测试配置
+# 专用于本地MES开发和调试，避免启动所有服务
+
+services:
+  # MySQL数据库
+  mysql:
+    image: mysql:5.7
+    container_name: mes-mysql-local
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: mysql_pass_w0rd
+      MYSQL_DATABASE: ktg_mes
+      MYSQL_USER: mes_user
+      MYSQL_PASSWORD: MES_Prod_Pass_2025
+    ports:
+      - "3306:3306"
+    volumes:
+      - mes-mysql-data:/var/lib/mysql
+      - ./ktg-mes/sql/ry_20210908.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./ktg-mes/sql/quartz.sql:/docker-entrypoint-initdb.d/02-quartz.sql:ro
+    networks:
+      - mes-network
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --sql_mode=STRICT_TRANS_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pmysql_pass_w0rd"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Redis缓存
+  redis:
+    image: redis:6-alpine
+    container_name: mes-redis-local
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - mes-redis-data:/data
+    networks:
+      - mes-network
+    command: redis-server --requirepass 123456
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "123456", "ping"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+
+  # RabbitMQ消息队列
+  rabbitmq:
+    image: rabbitmq:3.11-management-alpine
+    container_name: mes-rabbitmq-local
+    restart: always
+    environment:
+      RABBITMQ_DEFAULT_USER: mes
+      RABBITMQ_DEFAULT_PASS: mes
+      RABBITMQ_DEFAULT_VHOST: /
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - mes-rabbitmq-data:/var/lib/rabbitmq
+    networks:
+      - mes-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # MinIO对象存储
+  minio:
+    image: minio/minio:latest
+    container_name: mes-minio-local
+    restart: always
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - mes-minio-data:/data
+    networks:
+      - mes-network
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # MES后端服务
+  mes-backend:
+    build: 
+      context: ./ktg-mes
+      dockerfile: ktg-admin/Dockerfile
+    image: bikeread2008/mes-backend:1.0.0-local
+    container_name: mes-backend-local
+    restart: always
+    ports:
+      - "8082:8082"
+    environment:
+      - SPRING_PROFILES_ACTIVE=druid
+      - TZ=Asia/Shanghai
+      - JAVA_OPTS=-Xms256m -Xmx512m -XX:+UseG1GC -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai -Dlogging.level.root=INFO -Dlogging.level.com.ktg=DEBUG
+      # 数据库配置环境变量（需要在application-druid.yml中配置读取环境变量）
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - DB_NAME=ktg_mes
+      - DB_USERNAME=mes_user
+      - DB_PASSWORD=MES_Prod_Pass_2025
+      # Redis配置环境变量
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=123456
+      - REDIS_DATABASE=4
+      # RabbitMQ配置环境变量
+      - RABBITMQ_ENABLED=true
+      - RABBITMQ_HOST=rabbitmq
+      - RABBITMQ_PORT=5672
+      - RABBITMQ_USERNAME=mes
+      - RABBITMQ_PASSWORD=mes
+      - RABBITMQ_VHOST=/
+      # MinIO配置环境变量
+      - MINIO_URL=http://minio:9000
+      - MINIO_ACCESS_KEY=minioadmin
+      - MINIO_SECRET_KEY=minioadmin
+      - MINIO_BUCKET_NAME=lxmes
+    volumes:
+      - mes-backend-logs:/app/logs
+      - mes-backend-files:/app/files
+      - mes-backend-uploads:/home/ktg/uploadPath
+    networks:
+      - mes-network
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8082/actuator/health || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 120s
+
+  # MES前端服务
+  mes-frontend:
+    build:
+      context: ./ktg-mes-ui
+      dockerfile: Dockerfile
+    image: bikeread2008/mes-frontend:1.0.0-local
+    container_name: mes-frontend-local
+    restart: always
+    ports:
+      - "80:80"
+    networks:
+      - mes-network
+    depends_on:
+      - mes-backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  mes-mysql-data:
+    driver: local
+  mes-redis-data:
+    driver: local
+  mes-rabbitmq-data:
+    driver: local
+  mes-minio-data:
+    driver: local
+  mes-backend-logs:
+    driver: local
+  mes-backend-files:
+    driver: local
+  mes-backend-uploads:
+    driver: local
+
+networks:
+  mes-network:
+    driver: bridge
+    name: mes-network 

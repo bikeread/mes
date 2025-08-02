@@ -1,0 +1,7 @@
+-- 创建MES系统数据库和用户
+CREATE DATABASE IF NOT EXISTS `ktg_mes` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'mes_user'@'%' IDENTIFIED BY 'MES_Prod_Pass_2025';
+GRANT ALL PRIVILEGES ON `ktg_mes`.* TO 'mes_user'@'%';
+
+-- 刷新权限
+FLUSH PRIVILEGES;
